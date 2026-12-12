@@ -1,5 +1,5 @@
 ---
-name: Offline automation checks
+name: Automation and security checks
 "on":
   pull_request:
   push:
@@ -30,6 +30,26 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends haproxy
           command -v haproxy
+      - name: Install the same zizmor release as the offline hook
+        run: |
+          set -euo pipefail
+          version=$(python3 - <<'PYTHON'
+          import re
+          import yaml
+          from pathlib import Path
+          repos = yaml.safe_load(Path(".pre-commit-config.yaml").read_text())["repos"]
+          pin, = [repo["rev"] for repo in repos if any(h["id"] == "zizmor" for h in repo["hooks"])]
+          if not re.fullmatch(r"v[0-9]+[.][0-9]+[.][0-9]+", pin):
+              raise SystemExit("Expected zizmor release tag vX.Y.Z")
+          print(pin[1:])
+          PYTHON
+          )
+          python3 -m pip install "zizmor==$version"
+          zizmor --version
+      - name: Audit GitHub Actions online
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: zizmor --no-progress .github/workflows
       - name: Run repository checks without connecting to inventory hosts
         run: |
           set -euo pipefail
