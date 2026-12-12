@@ -34,7 +34,9 @@ class Routes(unittest.TestCase):
 
     @patch("probe.subprocess.check_output")
     def test_same_private_interface_required(self, command):
-        route = lambda dev: json.dumps([{"dev": dev, "prefsrc": MASTER}])
+        def route(dev):
+            return json.dumps([{"dev": dev, "prefsrc": MASTER}])
+
         command.side_effect = [route("eth1"), route("eth2")]
         with self.assertRaisesRegex(SystemExit, "one private interface"):
             probe.validate(MASTER, "auto", WORKER1, WORKER2)
