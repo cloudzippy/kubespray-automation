@@ -1,0 +1,27 @@
+---
+name: Audit Kubespray Python dependencies
+"on":
+  schedule:
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405  # v6.2.0
+        with:
+          python-version: '3.12'
+      - name: Audit the verified Kubespray requirements and resolved dependencies
+        run: |
+          set -euo pipefail
+          KS=$(python3 scripts/kubespray.py)
+          python3 -m pip install pip-audit==2.10.0
+          python3 -m pip_audit --strict -r "$KS/requirements.txt"
