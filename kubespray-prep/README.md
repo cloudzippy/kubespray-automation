@@ -67,11 +67,11 @@ Configure requires active UFW on all three nodes. SSH, WireGuard, public interfa
 |---|---|
 | All profiles | Workers to API TCP 6443 and control plane to worker kubelets TCP 10250 |
 | `vxlan` (default) | UDP 4789 from each of the other two node IPs |
-| `ipip` | IPv4 protocol 4 from both peers via a backed-up, validated UFW before.rules input block |
-| `bgp` | TCP 179 from both peers |
+| `bird` with `calico_ipip_mode=Never` (default mode) | TCP 179 from both peers |
+| `bird` with `Always` or `CrossSubnet` | TCP 179 plus IPv4 protocol 4 from both peers via the UFW before.rules input block |
 | `none` | No additional Calico rules |
 
-Audit is the default. For active UFW, choose one profile using e.g. `-e firewall_mode=configure -e calico_backend=vxlan`. The profile only configures firewall inputs. Match the actual CNI settings. For combined IPIP and BGP run both profiles separately. Profiles are additive. Switching to none does not remove previous rules. Only the route-validated private NIC and individual peer addresses are targeted. Confirm the selected NIC is private before applying.
+Audit is the default. For active UFW, choose one profile using e.g. `-e firewall_mode=configure -e calico_backend=vxlan`. The profile only configures firewall inputs. Match the actual CNI settings. The lab option `calico_backend` defaults to the inventory's Kubespray `calico_network_backend`, then to `vxlan`. For BGP and IPIP together, use `-e calico_backend=bird -e calico_ipip_mode=CrossSubnet` in one run. The old `bgp` and `ipip` profile names are invalid. Only `bird` uses the IPIP setting. Profiles are additive. Switching to none does not remove previous rules. Only the route-validated private NIC and individual peer addresses are targeted. Confirm the selected NIC is private before applying.
 
 Save the original rules and retain console access. To roll back, compare `ufw status numbered` with the baseline and delete only the new entries in descending order. IPIP uses the standard Ubuntu loopback rule as an insertion anchor and requires iptables-restore. Remove only the KUBESPRAY CALICO IPIP block from /etc/ufw/before.rules or restore the backup if no other edits occurred. Validate with `sudo iptables-restore --test /etc/ufw/before.rules` before `sudo ufw reload`. Check SSH, VPN, cross-node pod traffic and DNS from a disposable lab. A UFW reload can affect other firewall managers. Earlier drops or denied forwarding may still prevent pod traffic.
 

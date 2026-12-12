@@ -61,13 +61,27 @@ class Templates(unittest.TestCase):
         env = ENV.overlay(trim_blocks=True)
         env.filters["difference"] = lambda a, b: list(set(a) - set(b))
         hosts = {f"n{i}": {"ip": f"10.0.0.{i}"} for i in range(1, 4)}
+        allow_port = env.compile_expression(ufw["when"])
+        allow_ipip = env.compile_expression(block["when"])
+        self.assertTrue(allow_port(firewall_mode="configure"))
+        self.assertFalse(allow_port(firewall_mode="configure", calico_network_backend="none"))
+        self.assertFalse(allow_ipip(firewall_mode="configure", calico_backend="bird"))
+        self.assertTrue(allow_ipip(firewall_mode="configure", calico_network_backend="bird",
+                                   calico_ipip_mode="Always"))
+        validation = next(t["ansible.builtin.assert"]["that"] for t in tasks
+                          if t.get("name", "").startswith("Validate scope"))
+        valid = [env.compile_expression(rule) for rule in validation if "calico_" in rule]
+        self.assertEqual(len(valid), 2)
         for mode in ("audit", "configure", "disable"):
-            for backend in ("vxlan", "bgp", "ipip", "none"):
-                active = dict(calico_backend=backend, firewall_mode=mode)
-                self.assertEqual(env.compile_expression(ufw["when"])(**active),
-                                 mode == "configure" and backend in ("vxlan", "bgp"))
-                self.assertEqual(env.compile_expression(block["when"])(**active),
-                                 mode == "configure" and backend == "ipip")
+            for backend in ("vxlan", "bird", "none", "ipip", "bgp"):
+                for ipip_mode in ("Never", "Always", "CrossSubnet", "invalid"):
+                    active = dict(calico_backend=backend, firewall_mode=mode, calico_ipip_mode=ipip_mode)
+                    self.assertEqual(all(rule(**active) for rule in valid),
+                                     backend in ("vxlan", "bird", "none") and ipip_mode != "invalid")
+                    self.assertEqual(allow_port(**active),
+                                     mode == "configure" and backend in ("vxlan", "bird"))
+                    self.assertEqual(allow_ipip(**active), mode == "configure" and backend == "bird"
+                                     and ipip_mode in ("Always", "CrossSubnet"))
         for name, host in hosts.items():
             data = dict(hostvars=hosts, members=list(hosts), inventory_hostname=name,
                         ip=host["ip"], dev={"stdout": "eth1\n"})
@@ -78,7 +92,7 @@ class Templates(unittest.TestCase):
             for peer in peers:
                 src = hosts[peer]["ip"]
                 self.assertIn(f"-i eth1 -s {src}/32 -d {host['ip']}/32 -p 4 -j ACCEPT", ipip)
-                for backend, port in [("vxlan", "4789 proto udp"), ("bgp", "179 proto tcp")]:
+                for backend, port in [("vxlan", "4789 proto udp"), ("bird", "179 proto tcp")]:
                     cmd = " ".join(ufw["ansible.builtin.command"]["argv"])
                     actual = env.from_string(cmd).render(**data, item=peer, calico_backend=backend)
                     self.assertEqual(actual, f"ufw allow in on eth1 from {src} to {host['ip']} port {port}")

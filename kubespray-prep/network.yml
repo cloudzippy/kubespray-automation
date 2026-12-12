@@ -8,7 +8,6 @@
   vars:
     firewall_mode: audit
     network_stage: auto
-    calico_backend: vxlan
     private_interface: auto
     require_ping: false
     master: "{{ groups['kube_control_plane'][0] }}"
@@ -19,7 +18,8 @@
       ansible.builtin.assert:
         that:
           - firewall_mode in ['audit','configure','disable']
-          - calico_backend in ['vxlan', 'ipip', 'bgp', 'none']
+          - (calico_backend | default(calico_network_backend | default('vxlan'))) in ['vxlan', 'bird', 'none']
+          - (calico_ipip_mode | default('Never')) in ['Never', 'Always', 'CrossSubnet']
           - network_stage in ['auto','bootstrap','join','cluster']
           - groups['kube_control_plane'] | length == 1
           - groups['kube_node'] | length == 2
@@ -102,17 +102,19 @@
           - to
           - "{{ ip }}"
           - port
-          - "{{ '4789' if calico_backend == 'vxlan' else '179' }}"
+          - "{{ '4789' if (calico_backend | default(calico_network_backend | default('vxlan'))) == 'vxlan' else '179' }}"
           - proto
-          - "{{ 'udp' if calico_backend == 'vxlan' else 'tcp' }}"
+          - "{{ 'udp' if (calico_backend | default(calico_network_backend | default('vxlan'))) == 'vxlan' else 'tcp' }}"
       environment:
         LC_ALL: C
       loop: "{{ members | difference([inventory_hostname]) | sort }}"
       register: overlay
       changed_when: "'Skipping' not in overlay.stdout"
-      when: firewall_mode == 'configure' and calico_backend in ['vxlan', 'bgp']
+      when: firewall_mode == 'configure' and (calico_backend | default(calico_network_backend | default('vxlan'))) in ['vxlan', 'bird']
     - name: Manage IP-in-IP through UFW's IPv4 input chain
-      when: firewall_mode == 'configure' and calico_backend == 'ipip'
+      when: >-
+        firewall_mode == 'configure' and (calico_backend | default(calico_network_backend | default('vxlan'))) == 'bird'
+        and (calico_ipip_mode | default('Never')) in ['Always', 'CrossSubnet']
       block:
         - name: Require the standard input chain anchor before editing
           ansible.builtin.command:
