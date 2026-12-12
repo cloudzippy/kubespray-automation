@@ -22,7 +22,7 @@ flowchart TD
 | Topology | Deployment | Failure behavior |
 |---|---|---|
 | Single control plane | One HAProxy instance on the control plane or a separate gateway. Port 8443 avoids a collision with kube-apiserver. | Loss of the sole API server interrupts administration. |
-| HA control plane | Two dedicated gateways on separate hosts. Each connects to all three private API servers. | TCP health checks remove unreachable API backends. Operators switch gateways explicitly unless a separate resilient frontend is provided. |
+| HA control plane | Two dedicated gateways on separate hosts. Each connects to all three private API servers. | HTTPS readiness checks remove unready API backends. Operators switch gateways explicitly unless a separate resilient frontend is provided. |
 
 The role leaves kubelet, kube-proxy, etcd and Kubespray discovery endpoints unchanged. It does not manage cloud rules, UFW, WireGuard, DNS, VIPs or certificates. Use the existing private API path for nodes. Keep a separate recovery session open during changes.
 
@@ -112,6 +112,16 @@ Choose `access_mode: allowlist` when using a stable administrator egress IP. Sta
 2. Set each `bind_ip` to an IPv4 address actually assigned on that gateway. With provider NAT use the mapped local IP and connect to its public address. Preserve client source IPs end to end. Do not allowlist a shared proxy that hides untrusted clients.
 3. Set `admin_sources` to the observed trusted client addresses, one /32 per entry. The role rejects broad networks and empty lists. HAProxy checks sources before sending traffic to the backend. Kubernetes credentials and RBAC remain mandatory.
 
+## Readiness prerequisite
+
+The gateway must be able to read `/readyz` anonymously on each API server. This is normally allowed by the default Kubernetes public information role and the pinned Kubespray anonymous authentication defaults. Hardened RBAC or authentication policies may return 401 or 403 and leave all backends DOWN. Verify before rollout from each disposable gateway using the cluster CA and a certificate SAN. Do not broaden anonymous access to other paths. If anonymous readiness is prohibited, plan an authenticated health check before using this role.
+
+```bash
+curl --noproxy '*' --cacert "$CLUSTER_CA" -sS -o /dev/null -w '%{http_code}\n' https://10.51.96.11:6443/readyz
+```
+
+HAProxy sends checks over TLS every three seconds, removes a backend after three failures and restores it after two successes. The requested `check-ssl verify none` encrypts only the check connection without authenticating the backend certificate. Keep the probe path on a trusted private network. Client TLS on 8443 still passes through to the API server with kubectl CA and hostname verification. No client credentials are sent in checks.
+
 ## Deploy
 
 ```bash
@@ -121,7 +131,7 @@ ansible-playbook -i "$GW" -b access/deploy.yml
 ansible api_gateways -i "$GW" -b -m command -a 'haproxy -c -f /etc/haproxy/haproxy.cfg'
 ```
 
-Use `-K` if sudo prompts. The role checks every backend, validates the rendered config with HAProxy before replacement, backs up previous files and applies changes serially. The listener uses raw TCP and forwards encrypted traffic unchanged. Health probes check TCP acceptance only. Verify API readiness separately. If a gateway fails, review `journalctl -u haproxy` and the generated backup before proceeding.
+Use `-K` if sudo prompts. The role checks every backend, validates the rendered config with HAProxy before replacement, backs up previous files and applies changes serially. The listener uses raw TCP and forwards encrypted traffic unchanged. The Ansible prerequisite checks TCP reachability. HAProxy then requires HTTPS GET /readyz to return 200 from each eligible backend. Verify API readiness separately. If a gateway fails, review `journalctl -u haproxy` and the generated backup before proceeding.
 
 ## Verify
 

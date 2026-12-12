@@ -21,7 +21,8 @@ frontend kubernetes_admin
 
 backend private_apis
     balance roundrobin
-    option tcp-check
+    option httpchk GET /readyz
+    http-check expect status 200
 {% for address in api_backends %}
-    server cp{{ loop.index }} {{ address }}:6443 check inter 3s fall 3 rise 2
+    server cp{{ loop.index }} {{ address }}:6443 check check-ssl verify none inter 3s fall 3 rise 2
 {% endfor %}
