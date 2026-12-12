@@ -32,9 +32,9 @@ def validate(src, interface, *peers):
 def probe(src, dst, port):
     try:
         if port == 6443:
-            # Public discovery only. No auth material, no trust decision.
+            # Reachability only. Skip TLS verification deliberately and send no credentials.
             con = http.client.HTTPSConnection(dst, port, timeout=5,
-                source_address=(src,0), context=ssl._create_unverified_context())
+                source_address=(src,0), context=ssl._create_unverified_context())  # nosec B323
             try:
                 con.request('GET','/api/v1/namespaces/kube-public/configmaps/cluster-info')
                 resp = con.getresponse()

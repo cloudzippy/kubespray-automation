@@ -43,3 +43,21 @@ git diff --cached --check
 ```
 
 For changes to task behavior add focused positive and negative tests. In a disposable lab test a fresh run, a second run, failed peer connectivity, absent services during bootstrap and wrong routes. For HAProxy render both modes, reject broad CIDRs, run haproxy -c and verify an authenticated request through each gateway. For lifecycle changes test node drain and disruption budgets, API failover, etcd quorum and restoration. Report skipped checks. Never claim live validation from syntax checks alone.
+
+## Local static and security checks
+
+Use a Python 3.12 environment with Git and a Go toolchain available for Gitleaks. Install the hooks once per clone. The initial hook environments need network access. Run from the repository root before opening a PR.
+
+```bash
+pip install pre-commit && pre-commit install
+pre-commit run --all-files
+```
+
+- Gitleaks checks a private temporary snapshot of the Git index, including unchanged tracked files. Stage intended edits before the final check. It does not scan history.
+- Ruff enforces E, F, W, B and UP except E501 (line length). Bandit gates medium and high severity findings under scripts/ and kubespray-prep/. Review subprocess calls manually, including low severity warnings.
+- Use the repository yamllint settings and production Ansible lint profile. Keep the hook's Ansible version aligned with the verified Kubespray requirements when updating the pin.
+- Zizmor checks GitHub Actions offline. Pin actions to complete release commit SHAs and keep version comments current. Dependabot reviews action pins weekly with a seven-day cooldown for version updates. The separate Monday 03:17 UTC dependency audit can also be started manually.
+
+### Accepted security exception
+
+**B323** applies only to the anonymous cluster-info discovery request in `kubespray-prep/probe.py`. It deliberately skips certificate verification for reachability before cluster trust is established. It sends no credentials and does not establish server identity. Never reuse that context for authentication, kubeadm trust decisions or kubectl. Keep the suppression on the single context creation line.

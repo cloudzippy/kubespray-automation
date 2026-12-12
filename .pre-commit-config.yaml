@@ -1,0 +1,38 @@
+---
+repos:
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.0
+    hooks:
+      - id: gitleaks
+        # The stock hook scans staged diffs only. CI has an empty staging diff.
+        entry: bash scripts/scan-index.sh
+        pass_filenames: false
+        always_run: true
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.15.5
+    hooks:
+      - id: ruff-check
+        args: ["--select=E,F,W,B,UP", "--ignore=E501"]
+  - repo: https://github.com/PyCQA/bandit
+    rev: 1.9.3
+    hooks:
+      - id: bandit
+        files: '^(scripts|kubespray-prep)/'
+        args: [--severity-level, medium]
+  - repo: https://github.com/adrienverge/yamllint
+    rev: v1.38.0
+    hooks:
+      - id: yamllint
+        args: [-c, .yamllint]
+  - repo: https://github.com/ansible/ansible-lint
+    rev: v26.2.0
+    hooks:
+      - id: ansible-lint
+        language_version: python3.12
+        additional_dependencies: ["ansible==12.3.0"]
+        args: [--offline, access/deploy.yml, kubespray-prep/prepare.yml, kubespray-prep/network.yml]
+  - repo: https://github.com/zizmorcore/zizmor-pre-commit
+    rev: v1.22.0
+    hooks:
+      - id: zizmor
+        args: [--no-progress, --offline]
