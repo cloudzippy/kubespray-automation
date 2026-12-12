@@ -1,6 +1,6 @@
 # Kubespray pins and automation releases
 
-The superproject records the exact upstream commit as a Git submodule at `vendor/kubespray`. `KUBESPRAY_VERSION` names the corresponding upstream tag. The submodule keeps upstream history and files separate from our playbooks. Recursive checkout needs access to GitHub. GitHub source ZIP downloads omit submodule contents.
+The dependency manager reads [KUBESPRAY_VERSION](KUBESPRAY_VERSION) and [KUBESPRAY_COMMIT](KUBESPRAY_COMMIT). The repository contains our automation and two pins. A standard clone is sufficient. Git fetches the exact official tag on first use and checks its full commit before checkout. No floating latest branch is used.
 
 | Identifier | Example | Scope |
 |---|---|---|
@@ -9,40 +9,43 @@ The superproject records the exact upstream commit as a Git submodule at `vendor
 | Next wrapper change | kubespray-v2.32.0-r2 | Same upstream version, newer automation |
 | Kubernetes version | Inventory kube_version | Cluster software, independently validated against Kubespray |
 
-## Reproduce a release
-
-Use an existing published tag in place of the example. To inspect an unreleased branch, clone that branch instead.
+## Cache and offline use
 
 ```bash
-git clone --recurse-submodules --branch kubespray-v2.32.0-r1 https://github.com/cloudzippy/kubespray-automation.git
-cd kubespray-automation
+# Run from the automation repository root
+KS=$(python3 scripts/kubespray.py) || exit 1
+export KS
+python3 scripts/kubespray.py --offline
 python3 scripts/version.py
 ```
 
-For an existing checkout, after switching branches run `git submodule update --init --checkout -- vendor/kubespray`. If a shallow checkout lacks the upstream tag, run `git -C vendor/kubespray fetch origin "refs/tags/$(cat KUBESPRAY_VERSION):refs/tags/$(cat KUBESPRAY_VERSION)"`. Resolve conflicts manually. Never force-move a published tag.
+The resolver prints the absolute checkout path on stdout. Override the default `~/.cache/kubespray-automation` with `KUBESPRAY_CACHE` before running. Use a trusted local directory owned by the invoking user and not writable by others. Each tag and commit pair gets its own directory. A per-pin file lock and same-filesystem rename prevent partial concurrent downloads. Every reuse checks Git objects, HEAD, tag, source layout and working tree including ignored files. A cache hit needs no upstream connection. The local machine and its Git configuration must be trusted.
+
+If the cache is dirty, stop jobs using that pin, inspect the changes and move the affected checkout outside the cache before retrying. No automatic deletion occurs. Keep inventory, virtual environments and generated outputs elsewhere. Use a separate environment per pin as shown in the README. Never place secrets in the checkout.
+
+Offline mode requires prewarmed source. Python wheels, OS packages, images and Kubernetes binaries need their own mirrors or offline bundle. To reproduce a published release, check out its automation tag and rerun the controller setup. With older submodule-based checkouts, use a fresh clone and retain your old inventory securely.
 
 ## Update the upstream dependency
 
-Use a clean feature branch. Read the upstream release notes and compare the sample inventory, supported Kubernetes versions, OS support, Python and Ansible requirements, CNI and upgrade behavior. Choose the next compatible release. Never use a floating branch or submodule update --remote.
+Use a clean feature branch. Read the official release notes, compare requirements and supported Kubernetes versions, and verify the exact release commit on the official repository. For an annotated tag use the peeled commit, not the tag object.
 
 ```bash
 read -r -p 'Reviewed upstream tag (vX.Y.Z): ' NEXT
-git -C vendor/kubespray fetch origin "refs/tags/$NEXT:refs/tags/$NEXT"
-git -C vendor/kubespray rev-parse "refs/tags/$NEXT^{commit}"
+git ls-remote https://github.com/kubernetes-sigs/kubespray.git "refs/tags/$NEXT" "refs/tags/$NEXT^{}"
 ```
 
-Confirm the printed commit against the official release before continuing. Stop on any error. Update pinned documentation links and test the new requirements in a clean environment.
+After verifying the commit independently, set both pins. Stop if validation fails.
 
 ```bash
-git -C vendor/kubespray switch --detach "refs/tags/$NEXT"
+read -r -p 'Verified 40-character commit: ' SHA
 printf '%s\n' "$NEXT" > KUBESPRAY_VERSION
-git add vendor/kubespray KUBESPRAY_VERSION
-git diff --cached --submodule=short
-git commit -m "Pin Kubespray $NEXT"
+printf '%s\n' "$SHA" > KUBESPRAY_COMMIT
+python3 scripts/kubespray.py
 python3 scripts/version.py
+git diff -- KUBESPRAY_VERSION KUBESPRAY_COMMIT
 ```
 
-The checker reads the committed gitlink. Run it after committing the pin. Run AGENTS.md checks and disposable installation, rerun and upgrade tests before merging. Updating this dependency does not upgrade any cluster.
+Update versioned documentation links, build a fresh virtual environment and run the checks in AGENTS.md. Exercise a disposable install, rerun and upgrade before release. Commit both pins together. Changing the dependency does not upgrade a live cluster.
 
 ## Publish an automation release
 
@@ -52,7 +55,7 @@ After review, testing and merge, fetch main and existing tags. Choose the next u
 git switch main
 git pull --ff-only origin main
 git fetch origin --tags
-git submodule update --init --checkout -- vendor/kubespray
+python3 scripts/kubespray.py
 git tag --list "kubespray-$(cat KUBESPRAY_VERSION)-r*"
 REV=1
 python3 scripts/version.py --revision "$REV"

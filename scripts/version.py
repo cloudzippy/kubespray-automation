@@ -1,17 +1,13 @@
-"""Check the committed Kubespray gitlink and optionally tag a clean local release."""
+"""Check the cached Kubespray source and optionally tag a clean local release."""
 import argparse
-from pathlib import Path
 import re
 import subprocess
 
-ROOT = Path(__file__).resolve().parents[1]
-SUB = "vendor/kubespray"
-URL = "https://github.com/kubernetes-sigs/kubespray.git"
+from kubespray import ROOT, cache_dir, pins, resolve
 
 
-def git(*args, sub=False):
-    return subprocess.check_output(["git", *args], cwd=ROOT / SUB if sub else ROOT,
-                                   text=True).strip()
+def git(*args):
+    return subprocess.check_output(["git", *args], cwd=ROOT, text=True).strip()
 
 
 def require(ok, message):
@@ -24,18 +20,8 @@ def main():
     parser.add_argument("--revision", help="positive automation revision, e.g. 1")
     parser.add_argument("--create-local-tag", action="store_true")
     args = parser.parse_args()
-    version = (ROOT / "KUBESPRAY_VERSION").read_text().strip()
-    require(re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", version), "Invalid Kubespray version")
-    require(git("config", "-f", ".gitmodules", "--get", f"submodule.{SUB}.url") == URL,
-            "Unexpected upstream URL")
-    entry = git("ls-tree", "HEAD", "--", SUB).split()
-    require(entry[:2] == ["160000", "commit"], "Missing committed Kubespray submodule")
-    require((ROOT / SUB / ".git").exists(), "Run git submodule update --init --checkout")
-    pin = entry[2]
-    require(git("rev-parse", "HEAD", sub=True) == pin, "Checkout differs from committed pin")
-    require(git("rev-parse", "--verify", f"refs/tags/{version}^{{commit}}", sub=True) == pin,
-            "Upstream tag does not match committed pin")
-    require(not git("status", "--porcelain", sub=True), "Upstream checkout contains local changes")
+    version, pin = pins()
+    resolve(cache_dir(), version, pin, offline=True)
     print(f"Kubespray {version} at {pin}")
     if args.revision is None:
         require(not args.create_local_tag, "Supply --revision for a release")

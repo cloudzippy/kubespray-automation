@@ -1,3 +1,0 @@
-[submodule "vendor/kubespray"]
-	path = vendor/kubespray
-	url = https://github.com/kubernetes-sigs/kubespray.git

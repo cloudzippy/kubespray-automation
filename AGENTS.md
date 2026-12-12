@@ -6,7 +6,7 @@ Use this guide for both review and implementation. Read the root README and the 
 
 - `kubespray-prep/` prepares fresh machines. `network.yml` also diagnoses partially installed clusters. The current lab guard requires one control plane and exactly two workers. Follow the native Kubespray workflow for larger inventories until that guard and the dependent logic have tests for additional topologies.
 - `access/` deploys HAProxy for administrators. Read its README for WireGuard setup, firewall ownership and manual gateway failover.
-- `vendor/kubespray` is a pinned upstream submodule. Treat its contents as read-only. Keep customizations in this repository. Use VERSIONING.md when changing the pin or preparing a release.
+- `scripts/kubespray.py` fetches the external source pinned by KUBESPRAY_VERSION and KUBESPRAY_COMMIT into a private cache. Treat its contents as read-only. Keep customizations in this repository. Use VERSIONING.md when changing the pin or preparing a release.
 
 ## Review workflow
 
@@ -28,6 +28,8 @@ Use this guide for both review and implementation. Read the root README and the 
 Activate the environment installed from the pinned requirements. Use sample inventory only for offline validation.
 
 ```bash
+python3 -m unittest discover -s tests -v
+python3 scripts/kubespray.py --offline
 python3 scripts/version.py
 python3 -m py_compile kubespray-prep/probe.py scripts/version.py
 ansible-inventory -i kubespray-prep/hosts.yml --graph
