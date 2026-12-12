@@ -1,0 +1,17 @@
+---
+- name: Inspect host firewall managers without changing rules
+  ansible.builtin.raw: |
+    set -eu
+    export LC_ALL=C
+    if command -v ufw >/dev/null; then ufw status verbose; else echo 'UFW absent'; fi
+    for svc in ufw firewalld nftables iptables ip6tables netfilter-persistent; do
+      echo "$svc active=$(systemctl is-active "$svc" || :) boot=$(systemctl is-enabled "$svc" 2>/dev/null || :)"
+    done
+    if command -v nft >/dev/null; then nft list tables; fi
+    if command -v iptables >/dev/null; then iptables -S | grep '^-P' || :; fi
+  register: fw_report
+  changed_when: false
+  check_mode: false
+- name: Report current policies and services
+  ansible.builtin.debug:
+    var: fw_report.stdout_lines

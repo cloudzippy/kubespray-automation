@@ -1,0 +1,123 @@
+---
+- name: Inspect and optionally remediate private Kubernetes connectivity
+  hosts: k8s_cluster
+  gather_facts: false
+  become: true
+  strategy: linear
+  any_errors_fatal: true
+  vars:
+    firewall_mode: audit
+    network_stage: auto
+    private_interface: auto
+    require_ping: false
+    master: "{{ groups['kube_control_plane'][0] }}"
+    members: "{{ groups['k8s_cluster'] }}"
+  tasks:
+    - ansible.builtin.import_tasks: audit.yml
+    - name: Validate scope before modifying any host
+      ansible.builtin.assert:
+        that:
+          - firewall_mode in ['audit','configure','disable']
+          - network_stage in ['auto','bootstrap','join','cluster']
+          - groups['kube_control_plane'] | length == 1
+          - groups['kube_node'] | length == 2
+          - members | length == 3
+          - members | difference(ansible_play_hosts_all) | length == 0
+          - members | map('extract', hostvars, 'ip') | unique | length == 3
+          - private_interface is match('^[a-zA-Z0-9_.-]+$')
+          - firewall_mode != 'disable' or (external_firewall_verified | default(false) | bool)
+          - firewall_mode == 'audit' or not ansible_check_mode
+    - name: Validate private IPv4, source routes and interfaces on all nodes
+      ansible.builtin.script:
+        cmd: >-
+          probe.py validate {{ ip | quote }} {{ private_interface | quote }}
+          {% for node in members if node != inventory_hostname %} {{ hostvars[node].ip | quote }}{% endfor %}
+        executable: /usr/bin/python3
+      register: dev
+      changed_when: false
+      check_mode: false
+    - name: Detect active firewall manager and refuse ambiguous changes
+      ansible.builtin.shell: |
+        set -eu
+        export LC_ALL=C
+        manager=none
+        if command -v ufw >/dev/null; then
+          status=$(ufw status)
+          case "$status" in
+            "Status: active"*) manager=ufw ;;
+            "Status: inactive"*) ;;
+            *) exit 2 ;;
+          esac
+        fi
+        if systemctl is-active --quiet firewalld; then
+          test "$manager" = none || { echo "Multiple managers"; exit 1; }
+          manager=firewalld
+        fi
+        for svc in nftables iptables ip6tables netfilter-persistent; do
+          if systemctl is-active --quiet "$svc"; then echo "Review $svc manually"; exit 1; fi
+        done
+        echo "$manager"
+      register: manager
+      changed_when: false
+      when: firewall_mode != 'audit'
+    - name: Only configure active UFW on this profile
+      ansible.builtin.assert:
+        that: manager.stdout == 'ufw'
+        fail_msg: "Use configure only with active UFW on all nodes. Review other managers separately."
+      when: firewall_mode == 'configure'
+    - name: Allow worker discovery on control plane and control plane kubelet access on workers
+      ansible.builtin.command:
+        argv:
+          - ufw
+          - allow
+          - in
+          - on
+          - "{{ dev.stdout | trim }}"
+          - from
+          - "{{ hostvars[item].ip }}"
+          - to
+          - "{{ ip }}"
+          - port
+          - "{{ '6443' if inventory_hostname == master else '10250' }}"
+          - proto
+          - tcp
+      environment:
+        LC_ALL: C
+      loop: "{{ groups['kube_node'] if inventory_hostname == master else [master] }}"
+      register: rules
+      changed_when: "'Skipping' not in rules.stdout"
+      when: firewall_mode == 'configure'
+    - name: Disable active UFW only after perimeter confirmation
+      ansible.builtin.command: ufw --force disable
+      when: firewall_mode == 'disable' and manager.stdout == 'ufw'
+    - name: Stop and disable active firewalld only after perimeter confirmation
+      ansible.builtin.systemd:
+        name: firewalld
+        state: stopped
+        enabled: false
+      when: firewall_mode == 'disable' and manager.stdout == 'firewalld'
+    - ansible.builtin.include_tasks: audit.yml
+      when: firewall_mode != 'audit'
+    - name: Detect existing control plane
+      ansible.builtin.stat:
+        path: /etc/kubernetes/manifests/kube-apiserver.yaml
+      register: api_manifest
+      when: inventory_hostname == master
+    - name: Run all directed probes before reporting failures
+      ansible.builtin.script:
+        cmd: >-
+          probe.py test {{ ip | quote }} {{ hostvars[master].ip | quote }}
+          {{ ('join' if hostvars[master].api_manifest.stat.exists else 'bootstrap') if network_stage == 'auto' else network_stage }}
+          {{ require_ping | bool | ternary('yes','no') }}
+          {% for node in members if node != inventory_hostname %} {{ hostvars[node].ip | quote }}{% endfor %}
+        executable: /usr/bin/python3
+      register: matrix
+      check_mode: false
+      changed_when: false
+      failed_when: false
+    - ansible.builtin.debug:
+        var: matrix.stdout_lines
+    - name: Enforce required checks
+      ansible.builtin.assert:
+        that: matrix.rc == 0
+        fail_msg: "{{ matrix.stderr | default('Review matrix above') }}"

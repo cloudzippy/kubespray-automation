@@ -1,0 +1,152 @@
+---
+- name: Validate all three servers before making changes
+  hosts: k8s_cluster
+  strategy: linear
+  any_errors_fatal: true
+  gather_facts: false
+  become: true
+  tags: [always]
+  tasks:
+    - ansible.builtin.import_tasks: audit.yml
+    - name: Check inventory and hostnames
+      ansible.builtin.assert:
+        that:
+          - groups['kube_control_plane'] | length == 1
+          - groups['etcd'] == groups['kube_control_plane']
+          - groups['kube_node'] | length == 2
+          - ansible_play_hosts_all | length == 3
+          - groups['k8s_cluster'] | map('extract', hostvars, 'ip') | unique | length == 3
+          - inventory_hostname is match('^[a-z][a-z0-9-]{0,61}[a-z0-9]$')
+          - ip is match('^([0-9]{1,3}[.]){3}[0-9]{1,3}$')
+    - name: Inspect OS, privileges, IP and capacity without requiring Python
+      ansible.builtin.raw: |
+        set -eu
+        test "$(id -u)" = 0
+        . /etc/os-release
+        echo "$PRETTY_NAME"
+        case "$ID:${VERSION_ID%%.*}" in
+          ubuntu:22|ubuntu:24) case "$VERSION_ID" in 22.04|24.04) ;; *) exit 2 ;; esac ;;
+          debian:12|debian:13|rocky:9|almalinux:9|rhel:9) ;;
+          *) echo "Outside this playbook's supported OS list"; exit 2 ;;
+        esac
+        test -d /run/systemd/system
+        ip -o -4 addr show | awk '{print $4}' | cut -d/ -f1 | grep -Fx '{{ ip }}'
+        cpu=$(nproc)
+        mem=$(awk '/^MemTotal:/ {print int($2/1024)}' /proc/meminfo)
+        echo "$cpu CPUs, $mem MiB RAM"
+        df -h /
+        cat /proc/swaps
+        test "$cpu" -ge 2 && test "$mem" -ge 7000 || { echo "Below lab sizing"; exit 3; }
+        if grep -q zram /proc/swaps; then echo "Remove persistent zram configuration first"; exit 4; fi
+        if [ -e /etc/kubernetes/kubelet.conf ]; then echo "Existing cluster node, stopping"; exit 5; fi
+      register: report
+      changed_when: false
+      check_mode: false
+    - ansible.builtin.debug:
+        var: report.stdout_lines
+
+- name: Prepare fresh nodes
+  hosts: k8s_cluster
+  become: true
+  gather_facts: false
+  any_errors_fatal: true
+  vars:
+    create_kubespray_user: false
+    public_key_path: "{{ lookup('env', 'HOME') }}/.ssh/id_ed25519.pub"
+  tasks:
+    - name: Bootstrap Python and package bindings if absent
+      ansible.builtin.raw: |
+        set -eu
+        if command -v apt-get >/dev/null; then
+          /usr/bin/python3 -c 'import apt' 2>/dev/null && exit 0
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y python3 python3-apt
+        else
+          /usr/bin/python3 -c 'import dnf' 2>/dev/null && exit 0
+          dnf install -y python3 python3-dnf
+        fi
+        echo BOOTSTRAPPED
+      register: bootstrap
+      changed_when: "'BOOTSTRAPPED' in bootstrap.stdout"
+    - ansible.builtin.setup:
+    - name: Install Debian or Ubuntu utilities
+      ansible.builtin.apt:
+        name: [openssh-server, curl, wget, vim, chrony, ca-certificates, sudo]
+        update_cache: true
+        cache_valid_time: 3600
+      when: ansible_facts['os_family'] == 'Debian'
+    - name: Install Enterprise Linux utilities and retain minimal curl when present
+      ansible.builtin.dnf:
+        name: [openssh-server, wget, vim-enhanced, chrony, ca-certificates, sudo]
+        state: present
+      when: ansible_facts['os_family'] == 'RedHat'
+    - ansible.builtin.stat:
+        path: /usr/bin/curl
+      register: curl
+    - ansible.builtin.dnf:
+        name: curl
+      when: ansible_facts['os_family'] == 'RedHat' and not curl.stat.exists
+    - name: Enable SSH and Chrony
+      ansible.builtin.service:
+        name: "{{ item }}"
+        enabled: true
+        state: started
+      loop: "{{ ['ssh', 'chrony'] if ansible_facts['os_family'] == 'Debian' else ['sshd', 'chronyd'] }}"
+    - ansible.builtin.hostname:
+        name: "{{ inventory_hostname }}"
+        use: systemd
+    - name: Maintain cluster DNS entries locally
+      ansible.builtin.blockinfile:
+        path: /etc/hosts
+        backup: true
+        marker: "# {mark} KUBESPRAY LAB"
+        block: |
+          {% for node in groups['k8s_cluster'] %}
+          {{ hostvars[node].ip }} {{ node }}
+          {% endfor %}
+    - name: Verify name resolution on every node
+      ansible.builtin.command: "getent ahostsv4 {{ item }}"
+      loop: "{{ groups['k8s_cluster'] }}"
+      register: resolved
+      changed_when: false
+      failed_when: resolved.rc != 0 or resolved.stdout.split() | first != hostvars[item].ip
+    - name: Disable active swap
+      ansible.builtin.command: swapoff -a
+      when: ansible_facts['swaptotal_mb'] > 0
+    - name: Comment only swap entries and back up fstab
+      ansible.builtin.replace:
+        path: /etc/fstab
+        regexp: '^(\s*[^#\s]\S*\s+\S+\s+swap\s+.*)$'
+        replace: '# disabled for Kubernetes \1'
+        backup: true
+    - ansible.builtin.command: swapon --show --noheadings
+      register: swap
+      changed_when: false
+      failed_when: swap.rc != 0 or swap.stdout | trim | length > 0
+    - name: Optionally provision a dedicated privileged SSH account
+      when: create_kubespray_user | bool
+      block:
+        - ansible.builtin.user:
+            name: kubespray
+            create_home: true
+            shell: /bin/bash
+          register: account
+        - ansible.builtin.file:
+            path: "{{ account.home }}/.ssh"
+            state: directory
+            owner: kubespray
+            mode: '0700'
+        - ansible.builtin.lineinfile:
+            path: "{{ account.home }}/.ssh/authorized_keys"
+            line: "{{ lookup('file', public_key_path) }}"
+            owner: kubespray
+            create: true
+            mode: '0600'
+        - ansible.builtin.copy:
+            dest: /etc/sudoers.d/90-kubespray-lab
+            content: "kubespray ALL=(ALL) NOPASSWD: ALL\n"
+            mode: '0440'
+            validate: '/usr/sbin/visudo -cf %s'
+
+- import_playbook: network.yml
+  tags: [network]
