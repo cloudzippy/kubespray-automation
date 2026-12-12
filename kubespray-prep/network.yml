@@ -167,4 +167,4 @@
     - name: Enforce required checks
       ansible.builtin.assert:
         that: matrix.rc == 0
-        fail_msg: "{{ matrix.stderr | default('Review matrix above') }}"
+        fail_msg: "{{ matrix.stderr | default('Review matrix above', true) }}"
