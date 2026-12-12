@@ -73,12 +73,31 @@
                 ('/etc/haproxy/haproxy.cfg ' ~ package_cfg.stat.checksum)
                 in (conffiles.stdout_lines | map('trim') | list)
             fail_msg: Unmarked HAProxy configuration differs from the packaged default. Preserve and review it manually.
-- name: Verify every API listener before first use or reconfiguration
-  ansible.builtin.wait_for:
-    host: "{{ item }}"
-    port: 6443
-    timeout: 10
+- name: Probe anonymous readiness from this gateway before changing HAProxy
+  ansible.builtin.uri:
+    url: "https://{{ item }}:6443/readyz"
+    method: GET
+    status_code: 200
+    validate_certs: false
+    timeout: 5
+    follow_redirects: none
+    use_proxy: false
+    use_netrc: false
   loop: "{{ api_backends }}"
+  register: api_readiness
+  changed_when: false
+  failed_when: false
+  check_mode: false
+- name: Require HTTP 200 from every backend before installation or rendering
+  ansible.builtin.assert:
+    that: (item.status | default(-1)) == 200
+    fail_msg: >-
+      Gateway {{ inventory_hostname }} could not verify {{ item.item }}:6443/readyz
+      (status {{ item.status | default('unavailable') }}).
+      See the Readiness prerequisite section in access/README.md#readiness-prerequisite.
+  loop: "{{ api_readiness.results }}"
+  loop_control:
+    label: "{{ item.item }}"
 - name: Install HAProxy without automatically starting its sample config
   ansible.builtin.apt:
     name: haproxy

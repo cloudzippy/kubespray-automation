@@ -131,7 +131,7 @@ ansible-playbook -i "$GW" -b access/deploy.yml
 ansible api_gateways -i "$GW" -b -m command -a 'haproxy -c -f /etc/haproxy/haproxy.cfg'
 ```
 
-Use `-K` if sudo prompts. The role checks every backend, validates the rendered config with HAProxy before replacement, backs up previous files and applies changes serially. The listener uses raw TCP and forwards encrypted traffic unchanged. The Ansible prerequisite checks TCP reachability. HAProxy then requires HTTPS GET /readyz to return 200 from each eligible backend. Verify API readiness separately. If a gateway fails, review `journalctl -u haproxy` and the generated backup before proceeding.
+Use `-K` if sudo prompts. The role checks every backend, validates the rendered config with HAProxy before replacement, backs up previous files and applies changes serially. The listener uses raw TCP and forwards encrypted traffic unchanged. Before installing or updating HAProxy, the gateway makes a direct anonymous HTTPS GET to every private backend with a five-second timeout. No proxy, redirects, netrc credentials or certificate validation are used for this diagnostic. Any response other than 200, including a timeout, stops deployment before templating. This check also runs in Ansible check mode. HAProxy then requires HTTPS GET /readyz to return 200 from each eligible backend. Verify API readiness separately. If a gateway fails, review `journalctl -u haproxy` and the generated backup before proceeding.
 
 ## Verify
 

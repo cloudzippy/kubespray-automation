@@ -41,6 +41,30 @@ class Templates(unittest.TestCase):
                             cfg.flush()
                             subprocess.run(["haproxy", "-c", "-f", cfg.name], check=True)
 
+    def test_gateway_readiness_gate(self):
+        tasks = yaml.safe_load((ROLE / "tasks/main.yml").read_text())
+        probe = next(t for t in tasks if "ansible.builtin.uri" in t)
+        gate = next(t for t in tasks if t.get("loop") == "{{ api_readiness.results }}")
+        template = next(t for t in tasks if "ansible.builtin.template" in t)
+        self.assertLess(tasks.index(probe), tasks.index(gate))
+        self.assertLess(tasks.index(gate), tasks.index(template))
+        self.assertNotIn("delegate_to", probe)
+        self.assertNotIn("run_once", probe)
+        self.assertEqual(probe["loop"], "{{ api_backends }}")
+        self.assertEqual(probe["register"], "api_readiness")
+        self.assertIs(probe["failed_when"], False)
+        self.assertEqual(probe["ansible.builtin.uri"], {
+            "url": "https://{{ item }}:6443/readyz", "method": "GET", "status_code": 200,
+            "timeout": 5, "validate_certs": False, "use_proxy": False, "use_netrc": False,
+            "follow_redirects": "none",
+        })
+        assertion = gate["ansible.builtin.assert"]
+        self.assertIn("access/README.md#readiness-prerequisite", assertion["fail_msg"])
+        accepted = ENV.compile_expression(assertion["that"])
+        self.assertTrue(accepted(item={"status": 200}))
+        for result in ({}, {"status": -1}, {"status": 301}, {"status": 403}, {"status": 503}):
+            self.assertFalse(accepted(item=result))
+
     def test_package_default_guard(self):
         tasks = yaml.safe_load((ROLE / "tasks/main.yml").read_text())
         check = next(t for t in tasks if t["name"].startswith("Inspect existing"))
