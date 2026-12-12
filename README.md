@@ -1,5 +1,10 @@
 # Kubespray automation
 
+> [!IMPORTANT]
+> **All IP addresses, network ranges, DNS names, interfaces and usernames are examples. Replace them with your actual values before running any commands.** Check the inventories, firewall rules, VPN routes, certificate names and kubeconfig.
+
+[HAProxy and WireGuard guide](access/README.md) · [Ansible deployment](access/deploy.yml) · [Gateway examples](access/)
+
 Prepare three Linux hosts, diagnose private network connectivity and operate Kubernetes with Kubespray. The preparation scripts run from an Ansible controller. Kubespray installs Kubernetes and manages node membership and upgrades.
 
 [Preparation flow](#preparation-flow) · [Single control plane](#single-control-plane) · [High availability](#high-availability) · [Install](#install) · [Add a worker](#add-a-worker) · [Remove a worker](#remove-a-worker) · [Upgrade](#upgrade) · [Troubleshooting](#troubleshooting)
@@ -75,9 +80,9 @@ One host runs the API server, scheduler, controllers and the only etcd member. I
 
 ```mermaid
 flowchart TD
-    A["Administrator laptop"] -->|"WireGuard UDP 51820"| V["VPN on control plane"]
+    A["Administrator laptop"] -->|"WireGuard UDP 51820"| V["WireGuard + HAProxy · 8443"]
     subgraph LAN["Private network 10.51.96.0/20"]
-        V --> C["cp1 · API and etcd · 10.51.96.3"]
+        V -->|"Private TCP 6443"| C["cp1 · API and etcd · 10.51.96.3"]
         W1["worker1 · 10.51.96.4"] -->|"TCP 6443"| C
         W2["worker2 · 10.51.96.5"] -->|"TCP 6443"| C
         W1 <-->|"Pod network"| W2
@@ -139,7 +144,7 @@ Use three control plane hosts with three etcd members and at least two workers. 
 
 ```mermaid
 flowchart TD
-    A["Administrator via redundant VPN"] --> LB["Private TCP load balancer · 10.51.96.10:6443"]
+    A["Administrator via VPN or trusted IP"] --> LB["Two HAProxy gateways · select either on 8443"]
     LB --> C1["cp1 · API + etcd 1"]
     LB --> C2["cp2 · API + etcd 2"]
     LB --> C3["cp3 · API + etcd 3"]
@@ -154,7 +159,7 @@ flowchart TD
     P --> C3
 ```
 
-This example keeps Kubespray's local worker API proxies. Provision the private TCP load balancer separately for administrators. Forward TCP 6443 without TLS termination to healthy control planes on 6443. Route the VIP through the VPN and verify failover. A VPN hosted only on cp1 remains a single point of failure.
+This example keeps Kubespray's local worker API proxies. Each HAProxy gateway forwards administrator connections to all three private API backends. The diagram groups the gateways for clarity. Client failover between them is manual unless you provision a redundant frontend.
 
 For a **new HA installation**, run the following instead of the lab setup. Prepare the OS on every host first. Use the same supported OS across nodes, install Python and SSH, configure time sync, disable swap and verify private routing. Use unique names and replace the example addresses.
 
@@ -187,15 +192,25 @@ all:
       children: {kube_control_plane: {}, kube_node: {}}
 ```
 
-In `inventory/ha/group_vars/k8s_cluster/k8s-cluster.yml`, update the existing SAN list before installation. Add the DNS name only if it resolves to your VIP.
+In `inventory/ha/group_vars/k8s_cluster/k8s-cluster.yml`, update the existing SAN list before installation. Choose a shared TLS name for all API servers. With an explicit kubectl TLS server name, the connection can use the gateway IP directly.
 
 ```yaml
 supplementary_addresses_in_ssl_keys:
-  - "10.51.96.10"
   - "api.k8s.example.com"
 ```
 
-The SAN list enables certificate validation. It does not create a load balancer or change the address in kubectl. Set your administrator kubeconfig to the VIP after installation.
+The SAN list enables certificate validation. It does not deploy HAProxy. Apply the same certificate planning to a new single-control-plane cluster, or use an existing verified private IP SAN.
+
+## HAProxy administrator access
+
+Install Kubernetes first, then run the [Ansible HAProxy role](access/README.md#deploy). The gateway listens on TCP 8443 and passes TLS to private TCP 6443. Internal Kubernetes discovery stays on the private network.
+
+| Access path | One control plane | Three control planes |
+|---|---|---|
+| [WireGuard VPN](access/README.md#wireguard) | [One gateway](access/single.example.yml) on the existing VPN host | [Two independent gateways](access/ha.example.yml), each with its own tunnel |
+| [Trusted IPs](access/README.md#source-ip-restriction) | [Restrict TCP 8443](access/allowlist.example.yml) to administrator /32 addresses | Apply the same restrictions to both gateways and configure all three backends |
+
+Keep public TCP 6443 closed. The role leaves WireGuard and perimeter firewalls to the operator. Use the [verification procedure](access/README.md#verify) for the proxy endpoint instead of the direct-access kubeconfig below.
 
 ## Install
 
@@ -222,14 +237,14 @@ ansible-playbook -i "$INV" -b cluster.yml
 
 ### Verify the result
 
-On a control plane, use `sudo kubectl --kubeconfig=/etc/kubernetes/admin.conf get nodes -o wide`. On your management machine, use a protected, cluster-specific kubeconfig with appropriate permissions. For example, if a trusted administrator has provisioned a dedicated copy with embedded credentials, set its external endpoint as follows.
+On a control plane, use `sudo kubectl --kubeconfig=/etc/kubernetes/admin.conf get nodes -o wide`. On your management machine, use a protected, cluster-specific kubeconfig with appropriate permissions. For direct private access only, if a trusted administrator has provisioned a dedicated copy with embedded credentials, set its external endpoint as follows.
 
 ```bash
 export KUBECONFIG="$HOME/.kube/kubespray.yaml"
 chmod 600 "$KUBECONFIG"
 kubectl config current-context
 CLUSTER=$(kubectl config view --minify -o jsonpath='{.clusters[0].name}')
-API=10.51.96.3    # For HA use the private VIP, e.g. 10.51.96.10
+API=10.51.96.3    # Direct lab access only. For HAProxy use the linked guide.
 kubectl config set-cluster "$CLUSTER" --server="https://$API:6443"
 kubectl get --raw='/readyz?verbose'
 kubectl get nodes -o wide
@@ -237,7 +252,7 @@ kubectl get pods -A -o wide
 kubectl get pdb -A
 ```
 
-Expect all inventory nodes Ready with private InternalIPs, healthy CoreDNS and a ready network agent on each applicable node. Test service DNS and cross-node connectivity from application pods. For the original three-node lab, run `network.yml` with `-e network_stage=cluster`. For HA, also check all etcd endpoints and confirm the VIP stays healthy when one backend is taken out of rotation in a controlled test.
+Expect all inventory nodes Ready with private InternalIPs, healthy CoreDNS and a ready network agent on each applicable node. Test service DNS and cross-node connectivity from application pods. For the original three-node lab, run `network.yml` with `-e network_stage=cluster`. For HA, also check all etcd endpoints and confirm both gateways serve healthy requests when one backend is taken out of rotation in a controlled test.
 
 ## Add a worker
 

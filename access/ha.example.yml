@@ -1,0 +1,17 @@
+# Two independent gateways. Each serves all three private API backends.
+all:
+  children:
+    api_gateways:
+      vars:
+        ansible_user: ubuntu
+        access_mode: vpn
+        api_backends: ['10.51.96.11', '10.51.96.12', '10.51.96.13']
+      hosts:
+        gateway1:
+          ansible_host: 10.51.96.31
+          bind_ip: 10.200.0.1
+          admin_sources: ['10.200.0.2/32']
+        gateway2:
+          ansible_host: 10.51.96.32
+          bind_ip: 10.201.0.1
+          admin_sources: ['10.201.0.2/32']

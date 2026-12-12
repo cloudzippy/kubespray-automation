@@ -1,0 +1,13 @@
+# Replace every address. This uses the existing lab control plane and wg0.
+all:
+  children:
+    api_gateways:
+      vars:
+        ansible_user: ubuntu
+        access_mode: vpn
+        api_backends: ['10.51.96.3']
+        admin_sources: ['10.200.0.2/32']
+      hosts:
+        gateway1:
+          ansible_host: 10.51.96.3
+          bind_ip: 10.200.0.1

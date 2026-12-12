@@ -1,0 +1,13 @@
+# Documentation IPs only. Replace with real locally assigned gateway IP and trusted egress IP.
+all:
+  children:
+    api_gateways:
+      vars:
+        ansible_user: ubuntu
+        access_mode: allowlist
+        api_backends: ['10.51.96.3']
+        admin_sources: ['198.51.100.25/32']
+      hosts:
+        gateway1:
+          ansible_host: 10.51.96.3
+          bind_ip: 203.0.113.10
