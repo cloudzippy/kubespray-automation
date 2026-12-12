@@ -8,18 +8,23 @@
   vars:
     firewall_mode: audit
     network_stage: auto
-    calico_backend: vxlan
     private_interface: auto
     require_ping: false
     master: "{{ groups['kube_control_plane'][0] }}"
     members: "{{ groups['k8s_cluster'] }}"
+  handlers:
+    - name: Reload validated UFW input rules
+      ansible.builtin.command: ufw reload
+      changed_when: true
   tasks:
-    - ansible.builtin.import_tasks: audit.yml
+    - name: Include current firewall audit
+      ansible.builtin.import_tasks: audit.yml
     - name: Validate scope before modifying any host
       ansible.builtin.assert:
         that:
           - firewall_mode in ['audit','configure','disable']
-          - calico_backend in ['vxlan', 'ipip', 'bgp', 'none']
+          - (calico_backend | default(calico_network_backend | default('vxlan'))) in ['vxlan', 'bird', 'none']
+          - (calico_ipip_mode | default('Never')) in ['Never', 'Always', 'CrossSubnet']
           - network_stage in ['auto','bootstrap','join','cluster']
           - groups['kube_control_plane'] | length == 1
           - groups['kube_node'] | length == 2
@@ -102,17 +107,19 @@
           - to
           - "{{ ip }}"
           - port
-          - "{{ '4789' if calico_backend == 'vxlan' else '179' }}"
+          - "{{ '4789' if (calico_backend | default(calico_network_backend | default('vxlan'))) == 'vxlan' else '179' }}"
           - proto
-          - "{{ 'udp' if calico_backend == 'vxlan' else 'tcp' }}"
+          - "{{ 'udp' if (calico_backend | default(calico_network_backend | default('vxlan'))) == 'vxlan' else 'tcp' }}"
       environment:
         LC_ALL: C
       loop: "{{ members | difference([inventory_hostname]) | sort }}"
       register: overlay
       changed_when: "'Skipping' not in overlay.stdout"
-      when: firewall_mode == 'configure' and calico_backend in ['vxlan', 'bgp']
+      when: firewall_mode == 'configure' and (calico_backend | default(calico_network_backend | default('vxlan'))) in ['vxlan', 'bird']
     - name: Manage IP-in-IP through UFW's IPv4 input chain
-      when: firewall_mode == 'configure' and calico_backend == 'ipip'
+      when: >-
+        firewall_mode == 'configure' and (calico_backend | default(calico_network_backend | default('vxlan'))) == 'bird'
+        and (calico_ipip_mode | default('Never')) in ['Always', 'CrossSubnet']
       block:
         - name: Require the standard input chain anchor before editing
           ansible.builtin.command:
@@ -129,13 +136,12 @@
               {% for node in members | difference([inventory_hostname]) | sort %}
               -A ufw-before-input -i {{ dev.stdout | trim }} -s {{ hostvars[node].ip }}/32 -d {{ ip }}/32 -p 4 -j ACCEPT
               {% endfor %}
-          register: ipip_rules
-        - name: Apply the validated UFW input rules
-          ansible.builtin.command: ufw reload
-          when: ipip_rules.changed
-          changed_when: true
+          notify: Reload validated UFW input rules
+        - name: Apply changed rules before running the network checks
+          ansible.builtin.meta: flush_handlers
     - name: Disable active UFW only after perimeter confirmation
       ansible.builtin.command: ufw --force disable
+      changed_when: true
       when: firewall_mode == 'disable' and manager.stdout == 'ufw'
     - name: Stop and disable active firewalld only after perimeter confirmation
       ansible.builtin.systemd:
@@ -143,7 +149,8 @@
         state: stopped
         enabled: false
       when: firewall_mode == 'disable' and manager.stdout == 'firewalld'
-    - ansible.builtin.include_tasks: audit.yml
+    - name: Report firewall state after remediation
+      ansible.builtin.include_tasks: audit.yml
       when: firewall_mode != 'audit'
     - name: Detect existing control plane
       ansible.builtin.stat:
@@ -162,7 +169,8 @@
       check_mode: false
       changed_when: false
       failed_when: false
-    - ansible.builtin.debug:
+    - name: Display all directed peer checks
+      ansible.builtin.debug:
         var: matrix.stdout_lines
     - name: Enforce required checks
       ansible.builtin.assert:
