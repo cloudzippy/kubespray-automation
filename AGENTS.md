@@ -61,3 +61,7 @@ pre-commit run --all-files
 ### Accepted security exception
 
 **B323** applies only to the anonymous cluster-info discovery request in `kubespray-prep/probe.py`. It deliberately skips certificate verification for reachability before cluster trust is established. It sends no credentials and does not establish server identity. Never reuse that context for authentication, kubeadm trust decisions or kubectl. Keep the suppression on the single context creation line.
+
+### Quarterly hook maintenance
+
+Run `pre-commit autoupdate` quarterly in a dedicated pull request. Review release notes for each hook, check the resulting pins and confirm the Ansible dependency still matches Kubespray. Re-run all repository checks and `pre-commit run --all-files`. Inspect the token-scoped online zizmor results in CI before merging. The local zizmor hook stays offline and needs no token.
