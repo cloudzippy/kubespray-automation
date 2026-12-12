@@ -8,6 +8,7 @@
   vars:
     firewall_mode: audit
     network_stage: auto
+    calico_backend: vxlan
     private_interface: auto
     require_ping: false
     master: "{{ groups['kube_control_plane'][0] }}"
@@ -18,6 +19,7 @@
       ansible.builtin.assert:
         that:
           - firewall_mode in ['audit','configure','disable']
+          - calico_backend in ['vxlan', 'ipip', 'bgp', 'none']
           - network_stage in ['auto','bootstrap','join','cluster']
           - groups['kube_control_plane'] | length == 1
           - groups['kube_node'] | length == 2
@@ -71,7 +73,7 @@
           - ufw
           - allow
           - in
-          - on
+          - 'on'
           - "{{ dev.stdout | trim }}"
           - from
           - "{{ hostvars[item].ip }}"
@@ -87,6 +89,51 @@
       register: rules
       changed_when: "'Skipping' not in rules.stdout"
       when: firewall_mode == 'configure'
+    - name: Allow Calico VXLAN or BGP from each private peer
+      ansible.builtin.command:
+        argv:
+          - ufw
+          - allow
+          - in
+          - 'on'
+          - "{{ dev.stdout | trim }}"
+          - from
+          - "{{ hostvars[item].ip }}"
+          - to
+          - "{{ ip }}"
+          - port
+          - "{{ '4789' if calico_backend == 'vxlan' else '179' }}"
+          - proto
+          - "{{ 'udp' if calico_backend == 'vxlan' else 'tcp' }}"
+      environment:
+        LC_ALL: C
+      loop: "{{ members | difference([inventory_hostname]) | sort }}"
+      register: overlay
+      changed_when: "'Skipping' not in overlay.stdout"
+      when: firewall_mode == 'configure' and calico_backend in ['vxlan', 'bgp']
+    - name: Manage IP-in-IP through UFW's IPv4 input chain
+      when: firewall_mode == 'configure' and calico_backend == 'ipip'
+      block:
+        - name: Require the standard input chain anchor before editing
+          ansible.builtin.command:
+            argv: [grep, -Fx, '-e', '-A ufw-before-input -i lo -j ACCEPT', /etc/ufw/before.rules]
+          changed_when: false
+        - name: Allow protocol 4 only between private peers
+          ansible.builtin.blockinfile:
+            path: /etc/ufw/before.rules
+            backup: true
+            marker: "# {mark} KUBESPRAY CALICO IPIP"
+            insertafter: '^-A ufw-before-input -i lo -j ACCEPT$'
+            validate: '/usr/sbin/iptables-restore --test %s'
+            block: |
+              {% for node in members | difference([inventory_hostname]) | sort %}
+              -A ufw-before-input -i {{ dev.stdout | trim }} -s {{ hostvars[node].ip }}/32 -d {{ ip }}/32 -p 4 -j ACCEPT
+              {% endfor %}
+          register: ipip_rules
+        - name: Apply the validated UFW input rules
+          ansible.builtin.command: ufw reload
+          when: ipip_rules.changed
+          changed_when: true
     - name: Disable active UFW only after perimeter confirmation
       ansible.builtin.command: ufw --force disable
       when: firewall_mode == 'disable' and manager.stdout == 'ufw'
@@ -120,4 +167,4 @@
     - name: Enforce required checks
       ansible.builtin.assert:
         that: matrix.rc == 0
-        fail_msg: "{{ matrix.stderr | default('Review matrix above') }}"
+        fail_msg: "{{ matrix.stderr | default('Review matrix above', true) }}"

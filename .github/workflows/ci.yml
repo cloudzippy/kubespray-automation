@@ -1,0 +1,56 @@
+---
+name: Offline automation checks
+"on":
+  pull_request:
+  push:
+    branches: [main, fix/review-findings]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Resolve pinned source and install controller tools
+        run: |
+          set -euo pipefail
+          KS=$(python3 scripts/kubespray.py)
+          python3 -m pip install -r "$KS/requirements.txt" ansible-lint yamllint
+          python3 -m pip check
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends haproxy
+          command -v haproxy
+      - name: Run repository checks without connecting to inventory hosts
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s tests -v
+          python3 scripts/kubespray.py --offline
+          python3 scripts/version.py
+          python3 -m py_compile kubespray-prep/probe.py scripts/version.py
+          ansible-inventory -i kubespray-prep/hosts.yml --graph
+          ansible-playbook -i kubespray-prep/hosts.yml kubespray-prep/prepare.yml --syntax-check
+          ansible-playbook -i kubespray-prep/hosts.yml kubespray-prep/network.yml --syntax-check
+          ansible-playbook -i kubespray-prep/hosts.yml kubespray-prep/prepare.yml --list-tasks --tags preflight
+          for inventory in access/*.example.yml; do
+            ansible-playbook -i "$inventory" access/deploy.yml --syntax-check
+          done
+          git diff --check
+          git diff --cached --check
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            git diff --check "${{ github.event.pull_request.base.sha }}" HEAD
+          fi
+      - name: Lint playbooks and YAML files
+        run: |
+          set -euo pipefail
+          ansible-lint --offline access/deploy.yml kubespray-prep/prepare.yml kubespray-prep/network.yml
+          yamllint .github/workflows access kubespray-prep .ansible-lint .yamllint
