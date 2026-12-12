@@ -38,13 +38,41 @@
   ansible.builtin.stat:
     path: /etc/haproxy/haproxy.cfg
   register: existing_cfg
-- name: Refuse to replace a configuration managed elsewhere
-  ansible.builtin.command: head -n 1 /etc/haproxy/haproxy.cfg
-  register: marker
-  changed_when: false
-  failed_when: marker.rc != 0 or marker.stdout != '# Managed by kubespray-automation api_proxy'
+- name: Inspect existing HAProxy configuration before package installation
   when: existing_cfg.stat.exists
-  check_mode: false
+  block:
+    - name: Reject symlinks and non-regular configuration paths
+      ansible.builtin.assert:
+        that: existing_cfg.stat.isreg | default(false)
+    - name: Read the ownership marker
+      ansible.builtin.command: head -n 1 /etc/haproxy/haproxy.cfg
+      register: marker
+      changed_when: false
+      check_mode: false
+      no_log: true
+    - name: Accept only an unchanged dpkg conffile when unmarked
+      when: "marker.stdout != '# Managed by kubespray-automation api_proxy'"
+      block:
+        - name: Query the package conffile metadata without variable expansion
+          ansible.builtin.command:
+            argv: [dpkg-query, -W, '-f=${Conffiles}', haproxy]
+            expand_argument_vars: false
+          register: conffiles
+          changed_when: false
+          check_mode: false
+        - name: Compute the same file checksum used by dpkg
+          ansible.builtin.stat:
+            path: /etc/haproxy/haproxy.cfg
+            checksum_algorithm: md5
+          register: package_cfg
+        - name: Protect custom or unknown unmarked configurations
+          ansible.builtin.assert:
+            that:
+              - package_cfg.stat.checksum is defined
+              - >-
+                ('/etc/haproxy/haproxy.cfg ' ~ package_cfg.stat.checksum)
+                in (conffiles.stdout_lines | map('trim') | list)
+            fail_msg: Unmarked HAProxy configuration differs from the packaged default. Preserve and review it manually.
 - name: Verify every API listener before first use or reconfiguration
   ansible.builtin.wait_for:
     host: "{{ item }}"

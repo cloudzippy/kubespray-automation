@@ -5,7 +5,7 @@
 
 [Cluster installation](../README.md) · [WireGuard](#wireguard) · [Source IP restriction](#source-ip-restriction) · [Deploy](#deploy) · [Verify](#verify) · [Failover](#failover)
 
-The Ansible role installs HAProxy on Ubuntu or Debian with systemd. It owns the host's HAProxy configuration and refuses to overwrite an unrelated installation. Use clean gateways. WireGuard setup below is manual. Run the play after Kubespray brings up the API servers.
+The Ansible role installs HAProxy on Ubuntu or Debian with systemd. It owns the host's HAProxy configuration and refuses to overwrite an unrelated installation. Use clean gateways. An interrupted installation can resume if the unmarked file exactly matches the dpkg conffile checksum. Unknown, edited or symlinked configurations are refused. WireGuard setup below is manual. Run the play after Kubespray brings up the API servers.
 
 ```mermaid
 flowchart TD
