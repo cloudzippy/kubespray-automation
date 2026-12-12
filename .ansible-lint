@@ -1,2 +1,3 @@
 ---
+# Keep local pre-commit and CI on the full production rule set.
 profile: production
