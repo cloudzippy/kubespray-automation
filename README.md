@@ -116,6 +116,8 @@ Review firewall policy before [installation](#install). A third or later worker 
 
 ## Run network checks
 
+**Known limit** — the private route probe and HAProxy backend validation require RFC1918 IPv4. Carrier-grade NAT space (100.64.0.0/10) and IPv6 are unsupported.
+
 For a partially installed lab, run from the Kubespray checkout with the current inventory. Replace `enp8s0` with the private NIC, or use `auto` to infer it from peer routes.
 
 ```bash
@@ -134,7 +136,21 @@ ansible-playbook -i "$INV" "$PREP/network.yml" \
 
 Use `-e require_ping=true` to require ICMP. The discovery probe uses no credentials and skips TLS verification for diagnostics. Confirm identity and authorization with kubectl. These checks do not validate the pod overlay or every firewall rule.
 
-**Optional UFW changes** — on hosts with active UFW, the following adds private worker-to-API and control-plane-to-kubelet rules. It leaves public access, SSH, WireGuard and forwarding unchanged.
+**Optional UFW changes**
+
+| Firewall profile | Private inbound traffic |
+|---|---|
+| All profiles | Workers to API TCP 6443 and control plane to worker kubelets TCP 10250 |
+| `vxlan` (default) | UDP 4789 from each of the other two node IPs |
+| `ipip` | IPv4 protocol 4 from both peers via a backed-up, validated UFW before.rules input block |
+| `bgp` | TCP 179 from both peers |
+| `none` | No additional Calico rules |
+
+Audit is the default. For active UFW, choose one profile using e.g. `-e firewall_mode=configure -e calico_backend=vxlan`. The profile only configures firewall inputs. Match the actual CNI settings. For combined IPIP and BGP run both profiles separately. Profiles are additive. Switching to none does not remove previous rules. Only the route-validated private NIC and individual peer addresses are targeted. Confirm the selected NIC is private before applying.
+
+Save the original rules and retain console access. To roll back, compare `ufw status numbered` with the baseline and delete only the new entries in descending order. IPIP uses the standard Ubuntu loopback rule as an insertion anchor and requires iptables-restore. Remove only the KUBESPRAY CALICO IPIP block from /etc/ufw/before.rules or restore the backup if no other edits occurred. Validate with `sudo iptables-restore --test /etc/ufw/before.rules` before `sudo ufw reload`. Check SSH, VPN, cross-node pod traffic and DNS from a disposable lab. A UFW reload can affect other firewall managers. Earlier drops or denied forwarding may still prevent pod traffic.
+
+The following command uses VXLAN on hosts with active UFW. It leaves public access, SSH, WireGuard and forwarding unchanged.
 
 ```bash
 ansible-playbook -i "$INV" "$PREP/network.yml" \
@@ -232,7 +248,7 @@ Use the inventory selected above. Check `echo "$INV"` before every operation. Ed
 | TCP 179, UDP 4789 or IP protocol 4 | Between applicable Calico nodes | Enable the modes actually selected for BGP, VXLAN or IP-in-IP |
 | TCP 22 | Management host to nodes | Ansible |
 
-The UFW bootstrap profile covers only the first two node paths for the lab. Check forwarding, pod CIDRs, DNS, cloud policies and applicable CNI rules separately. Keep etcd and kubelets private.
+The lab UFW profile adds the selected Calico transport to the API and kubelet rules. Check forwarding, pod CIDRs, DNS, cloud policies and applicable CNI rules separately. Keep etcd and kubelets private.
 
 ```bash
 cd "$KS"

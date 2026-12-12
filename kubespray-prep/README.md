@@ -34,7 +34,19 @@ Back up existing rules and keep Vultr console access available. Changes persist 
 
     ansible-playbook -i "$INV" network.yml -e private_interface=enp8s0 -e firewall_mode=configure -e network_stage=join
 
-Configure requires active UFW on all three nodes. It adds private inbound TCP 6443 on the master from the two workers and TCP 10250 on each worker from the master. It leaves SSH, WireGuard, public interfaces and forwarding unchanged. Earlier deny rules can still take precedence. To undo, review ufw status numbered and delete only new rules in descending order. This is a bootstrap profile, not complete Calico policy. It does not open etcd, NodePorts, BGP, IPIP or VXLAN or test the pod overlay. Check CNI mode, forwarding, DNS and cross-node pods separately.
+Configure requires active UFW on all three nodes. SSH, WireGuard, public interface policy and forwarding are unchanged.
+
+| Firewall profile | Private inbound traffic |
+|---|---|
+| All profiles | Workers to API TCP 6443 and control plane to worker kubelets TCP 10250 |
+| `vxlan` (default) | UDP 4789 from each of the other two node IPs |
+| `ipip` | IPv4 protocol 4 from both peers via a backed-up, validated UFW before.rules input block |
+| `bgp` | TCP 179 from both peers |
+| `none` | No additional Calico rules |
+
+Audit is the default. For active UFW, choose one profile using e.g. `-e firewall_mode=configure -e calico_backend=vxlan`. The profile only configures firewall inputs. Match the actual CNI settings. For combined IPIP and BGP run both profiles separately. Profiles are additive. Switching to none does not remove previous rules. Only the route-validated private NIC and individual peer addresses are targeted. Confirm the selected NIC is private before applying.
+
+Save the original rules and retain console access. To roll back, compare `ufw status numbered` with the baseline and delete only the new entries in descending order. IPIP uses the standard Ubuntu loopback rule as an insertion anchor and requires iptables-restore. Remove only the KUBESPRAY CALICO IPIP block from /etc/ufw/before.rules or restore the backup if no other edits occurred. Validate with `sudo iptables-restore --test /etc/ufw/before.rules` before `sudo ufw reload`. Check SSH, VPN, cross-node pod traffic and DNS from a disposable lab. A UFW reload can affect other firewall managers. Earlier drops or denied forwarding may still prevent pod traffic.
 
 Calico cautions against competing firewall managers. If choosing disable, FIRST verify equivalent protection on every public IPv4 and IPv6 interface including workers. Test restricted SSH and VPN access, block public Kubernetes ports and confirm VPC isolation. The flag is your confirmation, not an automated perimeter check.
 
