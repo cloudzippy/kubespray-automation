@@ -37,41 +37,40 @@
 - name: Protect unrelated HAProxy deployments
   ansible.builtin.stat:
     path: /etc/haproxy/haproxy.cfg
-  register: existing_cfg
+  register: api_proxy_existing_cfg
 - name: Inspect existing HAProxy configuration before package installation
-  when: existing_cfg.stat.exists
+  when: api_proxy_existing_cfg.stat.exists
   block:
     - name: Reject symlinks and non-regular configuration paths
       ansible.builtin.assert:
-        that: existing_cfg.stat.isreg | default(false)
+        that: api_proxy_existing_cfg.stat.isreg | default(false)
     - name: Read the ownership marker
       ansible.builtin.command: head -n 1 /etc/haproxy/haproxy.cfg
-      register: marker
+      register: api_proxy_marker
       changed_when: false
       check_mode: false
-      no_log: true
     - name: Accept only an unchanged dpkg conffile when unmarked
-      when: "marker.stdout != '# Managed by kubespray-automation api_proxy'"
+      when: "api_proxy_marker.stdout != '# Managed by kubespray-automation api_proxy'"
       block:
         - name: Query the package conffile metadata without variable expansion
           ansible.builtin.command:
             argv: [dpkg-query, -W, '-f=${Conffiles}', haproxy]
             expand_argument_vars: false
-          register: conffiles
+          register: api_proxy_conffiles
           changed_when: false
           check_mode: false
         - name: Compute the same file checksum used by dpkg
           ansible.builtin.stat:
             path: /etc/haproxy/haproxy.cfg
             checksum_algorithm: md5
-          register: package_cfg
+          register: api_proxy_package_cfg
         - name: Protect custom or unknown unmarked configurations
           ansible.builtin.assert:
             that:
-              - package_cfg.stat.checksum is defined
+              - api_proxy_package_cfg.stat.checksum is defined
               - >-
-                ('/etc/haproxy/haproxy.cfg ' ~ package_cfg.stat.checksum)
-                in (conffiles.stdout_lines | map('trim') | list)
+                ('/etc/haproxy/haproxy.cfg ' ~ api_proxy_package_cfg.stat.checksum)
+                in (api_proxy_conffiles.stdout_lines | map('trim') | list)
             fail_msg: Unmarked HAProxy configuration differs from the packaged default. Preserve and review it manually.
 - name: Probe anonymous readiness from this gateway before changing HAProxy
   ansible.builtin.uri:
@@ -84,7 +83,7 @@
     use_proxy: false
     use_netrc: false
   loop: "{{ api_backends }}"
-  register: api_readiness
+  register: api_proxy_readiness
   changed_when: false
   failed_when: false
   check_mode: false
@@ -95,7 +94,7 @@
       Gateway {{ inventory_hostname }} could not verify {{ item.item }}:6443/readyz
       (status {{ item.status | default('unavailable') }}).
       See the Readiness prerequisite section in access/README.md#readiness-prerequisite.
-  loop: "{{ api_readiness.results }}"
+  loop: "{{ api_proxy_readiness.results }}"
   loop_control:
     label: "{{ item.item }}"
 - name: Install HAProxy without automatically starting its sample config
@@ -114,7 +113,7 @@
     mode: '0640'
     backup: true
     validate: '/usr/sbin/haproxy -c -f %s'
-  register: cfg
+  register: api_proxy_cfg
 - name: Create systemd override directory
   ansible.builtin.file:
     path: /etc/systemd/system/haproxy.service.d
@@ -128,13 +127,13 @@
       [Unit]
       Wants=network-online.target{{ ' wg-quick@wg0.service' if access_mode == 'vpn' else '' }}
       After=network-online.target{{ ' wg-quick@wg0.service' if access_mode == 'vpn' else '' }}
-  register: ordering
+  register: api_proxy_ordering
 - name: Enable and apply HAProxy
   ansible.builtin.systemd:
     name: haproxy
     enabled: true
-    daemon_reload: "{{ ordering.changed }}"
-    state: "{{ 'reloaded' if cfg.changed else 'started' }}"
+    daemon_reload: "{{ api_proxy_ordering.changed }}"
+    state: "{{ 'reloaded' if api_proxy_cfg.changed else 'started' }}"
 - name: Confirm the local listener
   ansible.builtin.wait_for:
     host: "{{ bind_ip }}"

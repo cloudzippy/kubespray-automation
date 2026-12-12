@@ -7,7 +7,8 @@
   become: true
   tags: [preflight, always]
   tasks:
-    - ansible.builtin.import_tasks: audit.yml
+    - name: Include initial firewall audit
+      ansible.builtin.import_tasks: audit.yml
     - name: Check inventory and hostnames
       ansible.builtin.assert:
         that:
@@ -42,7 +43,8 @@
       register: report
       changed_when: false
       check_mode: false
-    - ansible.builtin.debug:
+    - name: Display host prerequisites
+      ansible.builtin.debug:
         var: report.stdout_lines
 
 - name: Prepare fresh nodes
@@ -68,7 +70,8 @@
         echo BOOTSTRAPPED
       register: bootstrap
       changed_when: "'BOOTSTRAPPED' in bootstrap.stdout"
-    - ansible.builtin.setup:
+    - name: Gather host facts after bootstrapping Python
+      ansible.builtin.setup:
     - name: Install Debian or Ubuntu utilities
       ansible.builtin.apt:
         name: [openssh-server, curl, wget, vim, chrony, ca-certificates, sudo]
@@ -80,10 +83,12 @@
         name: [openssh-server, wget, vim-enhanced, chrony, ca-certificates, sudo]
         state: present
       when: ansible_facts['os_family'] == 'RedHat'
-    - ansible.builtin.stat:
+    - name: Check for an existing curl executable
+      ansible.builtin.stat:
         path: /usr/bin/curl
       register: curl
-    - ansible.builtin.dnf:
+    - name: Install curl on Enterprise Linux when missing
+      ansible.builtin.dnf:
         name: curl
       when: ansible_facts['os_family'] == 'RedHat' and not curl.stat.exists
     - name: Enable SSH and Chrony
@@ -92,7 +97,8 @@
         enabled: true
         state: started
       loop: "{{ ['ssh', 'chrony'] if ansible_facts['os_family'] == 'Debian' else ['sshd', 'chronyd'] }}"
-    - ansible.builtin.hostname:
+    - name: Apply inventory hostname
+      ansible.builtin.hostname:
         name: "{{ inventory_hostname }}"
         use: systemd
     - name: Maintain cluster DNS entries locally
@@ -112,6 +118,7 @@
       failed_when: resolved.rc != 0 or resolved.stdout.split() | first != hostvars[item].ip
     - name: Disable active swap
       ansible.builtin.command: swapoff -a
+      changed_when: true
       when: ansible_facts['swaptotal_mb'] > 0
     - name: Comment only swap entries and back up fstab
       ansible.builtin.replace:
@@ -119,34 +126,40 @@
         regexp: '^(\s*[^#\s]\S*\s+\S+\s+swap\s+.*)$'
         replace: '# disabled for Kubernetes \1'
         backup: true
-    - ansible.builtin.command: swapon --show --noheadings
+    - name: Verify swap is inactive
+      ansible.builtin.command: swapon --show --noheadings
       register: swap
       changed_when: false
       failed_when: swap.rc != 0 or swap.stdout | trim | length > 0
     - name: Optionally provision a dedicated privileged SSH account
       when: create_kubespray_user | bool
       block:
-        - ansible.builtin.user:
+        - name: Provision the dedicated automation account
+          ansible.builtin.user:
             name: kubespray
             create_home: true
             shell: /bin/bash
           register: account
-        - ansible.builtin.file:
+        - name: Create the automation SSH directory
+          ansible.builtin.file:
             path: "{{ account.home }}/.ssh"
             state: directory
             owner: kubespray
             mode: '0700'
-        - ansible.builtin.lineinfile:
+        - name: Authorize the controller public key
+          ansible.builtin.lineinfile:
             path: "{{ account.home }}/.ssh/authorized_keys"
             line: "{{ lookup('file', public_key_path) }}"
             owner: kubespray
             create: true
             mode: '0600'
-        - ansible.builtin.copy:
+        - name: Validate and install the lab sudo policy
+          ansible.builtin.copy:
             dest: /etc/sudoers.d/90-kubespray-lab
             content: "kubespray ALL=(ALL) NOPASSWD: ALL\n"
             mode: '0440'
             validate: '/usr/sbin/visudo -cf %s'
 
-- import_playbook: network.yml
+- name: Run private network checks after preparation
+  ansible.builtin.import_playbook: network.yml
   tags: [network]

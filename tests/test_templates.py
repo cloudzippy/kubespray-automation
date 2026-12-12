@@ -44,14 +44,14 @@ class Templates(unittest.TestCase):
     def test_gateway_readiness_gate(self):
         tasks = yaml.safe_load((ROLE / "tasks/main.yml").read_text())
         probe = next(t for t in tasks if "ansible.builtin.uri" in t)
-        gate = next(t for t in tasks if t.get("loop") == "{{ api_readiness.results }}")
+        gate = next(t for t in tasks if t.get("loop") == "{{ api_proxy_readiness.results }}")
         template = next(t for t in tasks if "ansible.builtin.template" in t)
         self.assertLess(tasks.index(probe), tasks.index(gate))
         self.assertLess(tasks.index(gate), tasks.index(template))
         self.assertNotIn("delegate_to", probe)
         self.assertNotIn("run_once", probe)
         self.assertEqual(probe["loop"], "{{ api_backends }}")
-        self.assertEqual(probe["register"], "api_readiness")
+        self.assertEqual(probe["register"], "api_proxy_readiness")
         self.assertIs(probe["failed_when"], False)
         self.assertEqual(probe["ansible.builtin.uri"], {
             "url": "https://{{ item }}:6443/readyz", "method": "GET", "status_code": 200,
@@ -75,8 +75,8 @@ class Templates(unittest.TestCase):
             ("/etc/haproxy/haproxy.cfg", "b" * 32, False),
             ("/elsewhere", "a" * 32, False),
         ]:
-            self.assertEqual(matches(package_cfg={"stat": {"checksum": "a" * 32}},
-                                     conffiles={"stdout_lines": [f" {path} {digest}"]}), accepted)
+            self.assertEqual(matches(api_proxy_package_cfg={"stat": {"checksum": "a" * 32}},
+                                     api_proxy_conffiles={"stdout_lines": [f" {path} {digest}"]}), accepted)
 
     def test_calico_profiles(self):
         tasks = yaml.safe_load((ROOT / "kubespray-prep/network.yml").read_text())[0]["tasks"]
