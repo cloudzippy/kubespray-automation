@@ -1,5 +1,7 @@
 # Kubespray automation
 
+[Kubespray pin](KUBESPRAY_VERSION) · [Dependency manager](scripts/kubespray.py) · [Release and upgrade policy](VERSIONING.md) · [Shared Codex and Claude guide](AGENTS.md)
+
 > [!IMPORTANT]
 > **All IP addresses, network ranges, DNS names, interfaces and usernames are examples. Replace them with your actual values before running any commands.** Check the inventories, firewall rules, VPN routes, certificate names and kubeconfig.
 
@@ -53,24 +55,30 @@ flowchart TD
 
 ## Set up the controller
 
-Use an Ubuntu 24.04 management machine with Git, Python 3, python3-venv, unzip and SSH access to every node. Run these Bash commands from the repository checkout containing `kubespray-prep.zip`. Keep this shell open. Use a fresh working directory for the first installation.
+Use an Ubuntu 24.04 management machine with Git, Python 3, python3-venv and SSH access to every node. Use a normal Git clone. Run these commands from the automation repository root in Bash. The first run downloads the pinned Kubespray tag and checks its commit. Later runs validate the local copy before reuse. Keep this shell open.
 
 ```bash
+export AUTOMATION_HOME="$(git rev-parse --show-toplevel)"
+cd "$AUTOMATION_HOME"
 export LAB="$HOME/kubespray-cluster"
-export KS="$LAB/kubespray"
-export PREP="$LAB/kubespray-prep"
-mkdir -p "$LAB"
-unzip -n kubespray-prep.zip -d "$LAB"
-git clone --branch v2.32.0 --depth 1 https://github.com/kubernetes-sigs/kubespray.git "$KS"
+export PREP="$AUTOMATION_HOME/kubespray-prep"
+umask 077
+mkdir -p "$LAB/inventory"
+KS=$(python3 scripts/kubespray.py) || exit 1
+export KS
+export KS_VENV="$LAB/venvs/$(basename "$KS")"
+export PYTHONDONTWRITEBYTECODE=1
 cd "$KS"
-python3 -m venv .venv
-source .venv/bin/activate
+python3 -m venv "$KS_VENV"
+source "$KS_VENV/bin/activate"
 python -m pip install -r requirements.txt
 python -m pip check
 ansible --version
 ```
 
-For an existing checkout, set the three paths above, activate its virtual environment and use the actual inventory. Extract a newer ZIP into a clean directory to avoid mixing versions. Keep credentials outside Git. Load the SSH key into your agent and verify host keys. Add `-K` to Ansible commands when sudo needs a password.
+Run the Python environment setup once per pin. On subsequent sessions resolve KS and KS_VENV as above, activate the existing environment and skip installation. See [cache settings and offline use](VERSIONING.md). Keep generated files out of the source cache.
+
+Stop if the pin check fails. Keep live inventories and credentials outside the repository. For an existing cluster, set INV to the real absolute inventory path and skip sample copying. Load the SSH key into your agent and verify host keys. Add `-K` when sudo needs a password. Run access playbooks from `$AUTOMATION_HOME` and Kubespray playbooks from `$KS`.
 
 **Node prerequisites** — unique hostnames, stable private addresses, synchronized clocks, working package repositories, unrestricted access to required images or a configured mirror, and non-overlapping node, pod, service and VPN networks. The lab checks at least 2 CPUs and 7,000 MiB visible RAM per machine. Its OS allowlist covers Ubuntu 22.04/24.04, Debian 12/13 and RHEL, Rocky or AlmaLinux 9.
 
@@ -95,9 +103,9 @@ For the three-node lab, use the bundled inventory. Edit both `ansible_host` and 
 
 ```bash
 cd "$KS"
-export INV="$KS/inventory/mycluster/hosts.yml"
-cp -a inventory/sample inventory/mycluster
-cp "$PREP/hosts.yml" "$INV"
+export INV="$LAB/inventory/mycluster/hosts.yml"
+cp -aT --no-clobber inventory/sample "$LAB/inventory/mycluster"
+cp -n "$PREP/hosts.yml" "$INV"
 vi "$INV"
 ansible-inventory -i "$INV" --graph
 ansible-playbook -i "$INV" "$PREP/prepare.yml" --tags preflight
@@ -112,7 +120,7 @@ For a partially installed lab, run from the Kubespray checkout with the current 
 
 ```bash
 cd "$KS"
-export INV="$KS/inventory/mycluster/hosts.yml"
+export INV="$LAB/inventory/mycluster/hosts.yml"
 ansible-playbook -i "$INV" "$PREP/network.yml" \
   -e private_interface=enp8s0 -e firewall_mode=audit -e network_stage=join
 ```
@@ -136,7 +144,7 @@ ansible-playbook -i "$INV" "$PREP/network.yml" \
 > [!WARNING]
 > Calico can conflict with host firewall managers. If disabling active UFW or firewalld, verify equivalent external protection on every public IPv4 and IPv6 interface, working SSH and VPN access, and console recovery first. The acknowledgement flag is an operator assertion. No cloud firewall is created. Rules persist even if later tests fail.
 
-Only after those checks, the alternative is `-e firewall_mode=disable -e external_firewall_verified=true` in place of `-e firewall_mode=configure`. Review standalone firewall services manually. See the README in the ZIP for rollback notes.
+Only after those checks, the alternative is `-e firewall_mode=disable -e external_firewall_verified=true` in place of `-e firewall_mode=configure`. Review standalone firewall services manually. See the [preparation guide](kubespray-prep/README.md) for rollback notes.
 
 ## High availability
 
@@ -165,8 +173,8 @@ For a **new HA installation**, run the following instead of the lab setup. Prepa
 
 ```bash
 cd "$KS"
-cp -a inventory/sample inventory/ha
-export INV="$KS/inventory/ha/hosts.yml"
+cp -aT --no-clobber inventory/sample "$LAB/inventory/ha"
+export INV="$LAB/inventory/ha/hosts.yml"
 vi "$INV"
 ```
 
@@ -192,7 +200,7 @@ all:
       children: {kube_control_plane: {}, kube_node: {}}
 ```
 
-In `inventory/ha/group_vars/k8s_cluster/k8s-cluster.yml`, update the existing SAN list before installation. Choose a shared TLS name for all API servers. With an explicit kubectl TLS server name, the connection can use the gateway IP directly.
+In `$LAB/inventory/ha/group_vars/k8s_cluster/k8s-cluster.yml`, update the existing SAN list before installation. Choose a shared TLS name for all API servers. With an explicit kubectl TLS server name, the connection can use the gateway IP directly.
 
 ```yaml
 supplementary_addresses_in_ssl_keys:
@@ -335,12 +343,12 @@ Use a maintenance window. A single control plane can lose API availability durin
 
 1. Record `git describe --tags --always`, `kubectl version`, `kubectl get nodes -o wide` and `kubectl get pdb -A`. Verify etcd health and test backups. Check for local changes with `git status --short`. Reconcile any temporary bootstrap patches before upgrading.
 2. Read [Kubespray release notes](https://github.com/kubernetes-sigs/kubespray/releases) and the [upgrade guide](https://github.com/kubernetes-sigs/kubespray/blob/v2.32.0/docs/operations/upgrades.md). Advance Kubespray one minor release at a time. Upgrade Kubernetes one minor at a time using a supported patch. Check CNI, CSI and API compatibility.
-3. For a new Kubespray tag, use a clean checkout and recreate the Python environment using its requirements. Copy the existing inventory securely, compare group variables with the new sample, and point `KS` and `INV` at the new checkout and inventory. Do not overwrite customized values with the sample.
+3. For a new pin, rerun the controller setup to resolve KS and create its separate KS_VENV. Copy the existing inventory securely, compare group variables with the new sample, and point `KS` and `INV` at the new checkout and inventory. Do not overwrite customized values with the sample.
 4. Set the approved `kube_version` in the inventory's `group_vars/k8s_cluster/k8s-cluster.yml` using the selected release's format. Confirm the effective value and run one upgrade hop.
 
 ```bash
 cd "$KS"
-source .venv/bin/activate
+source "$KS_VENV/bin/activate"
 ansible-inventory -i "$INV" --graph
 ansible kube_control_plane -i "$INV" -m debug -a 'var=kube_version'
 ansible-playbook -i "$INV" -b upgrade-cluster.yml --syntax-check
