@@ -27,6 +27,8 @@ Offline mode requires prewarmed source. Python wheels, OS packages, images and K
 
 ## Update the upstream dependency
 
+Bump the ansible-lint hook’s `ansible==X.Y.Z` in `.pre-commit-config.yaml` together with the Kubespray pin to match the new requirements.txt. Warm the cache and run `python3 -m unittest discover -s tests -p test_versions.py -v` before committing. A missing cache skips this comparison locally and fails it in CI.
+
 Use a clean feature branch. Read the official release notes, compare requirements and supported Kubernetes versions, and verify the exact release commit on the official repository. For an annotated tag use the peeled commit, not the tag object.
 
 ```bash
