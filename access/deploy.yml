@@ -1,0 +1,8 @@
+---
+- name: Deploy the Kubernetes administrator endpoint one gateway at a time
+  hosts: api_gateways
+  become: true
+  serial: 1
+  any_errors_fatal: true
+  roles:
+    - api_proxy

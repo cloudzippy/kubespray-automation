@@ -1,0 +1,95 @@
+---
+- name: Check supported inputs
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.distribution in ['Ubuntu', 'Debian']
+      - ansible_facts.service_mgr == 'systemd'
+      - access_mode in ['vpn', 'allowlist']
+      - admin_sources is sequence and admin_sources is not string and admin_sources is not mapping
+      - admin_sources | length > 0
+      - api_backends is sequence and api_backends is not string and api_backends is not mapping
+      - api_backends | length in [1, 3]
+      - api_backends | unique | length == api_backends | length
+      - bind_ip in ansible_facts.all_ipv4_addresses
+      - access_mode != 'vpn' or bind_ip == ansible_facts.get('wg0', {}).get('ipv4', {}).get('address', '')
+- name: Require canonical IPv4 settings, private backends and individual administrator IPs
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - -c
+      - |
+        import ipaddress as ip, json, sys
+        mode, bind, sources, servers = json.loads(sys.argv[1])
+        private = [ip.IPv4Network(n) for n in ('10.0.0.0/8','172.16.0.0/12','192.168.0.0/16')]
+        def internal(addr):
+            return any(ip.IPv4Address(addr) in net for net in private)
+        if not all(internal(s) for s in servers):
+            sys.exit('Use private control plane IPv4 addresses')
+        if mode == 'vpn' and not internal(bind):
+            sys.exit('Use the private wg0 address')
+        for value in sources:
+            net = ip.IPv4Network(value)
+            if str(net) != value or net.prefixlen != 32 or (mode == 'vpn' and not internal(net.network_address)):
+                sys.exit('Set individual /32 administrator addresses')
+      - "{{ [access_mode, bind_ip, admin_sources, api_backends] | to_json }}"
+  changed_when: false
+  check_mode: false
+- name: Protect unrelated HAProxy deployments
+  ansible.builtin.stat:
+    path: /etc/haproxy/haproxy.cfg
+  register: existing_cfg
+- name: Refuse to replace a configuration managed elsewhere
+  ansible.builtin.command: head -n 1 /etc/haproxy/haproxy.cfg
+  register: marker
+  changed_when: false
+  failed_when: marker.rc != 0 or marker.stdout != '# Managed by kubespray-automation api_proxy'
+  when: existing_cfg.stat.exists
+  check_mode: false
+- name: Verify every API listener before first use or reconfiguration
+  ansible.builtin.wait_for:
+    host: "{{ item }}"
+    port: 6443
+    timeout: 10
+  loop: "{{ api_backends }}"
+- name: Install HAProxy without automatically starting its sample config
+  ansible.builtin.apt:
+    name: haproxy
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+    policy_rc_d: 101
+- name: Validate before replacing configuration
+  ansible.builtin.template:
+    src: haproxy.cfg.j2
+    dest: /etc/haproxy/haproxy.cfg
+    owner: root
+    group: root
+    mode: '0640'
+    backup: true
+    validate: '/usr/sbin/haproxy -c -f %s'
+  register: cfg
+- name: Create systemd override directory
+  ansible.builtin.file:
+    path: /etc/systemd/system/haproxy.service.d
+    state: directory
+    mode: '0755'
+- name: Order the VPN listener after WireGuard at boot
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/haproxy.service.d/90-api.conf
+    mode: '0644'
+    content: |
+      [Unit]
+      Wants=network-online.target{{ ' wg-quick@wg0.service' if access_mode == 'vpn' else '' }}
+      After=network-online.target{{ ' wg-quick@wg0.service' if access_mode == 'vpn' else '' }}
+  register: ordering
+- name: Enable and apply HAProxy
+  ansible.builtin.systemd:
+    name: haproxy
+    enabled: true
+    daemon_reload: "{{ ordering.changed }}"
+    state: "{{ 'reloaded' if cfg.changed else 'started' }}"
+- name: Confirm the local listener
+  ansible.builtin.wait_for:
+    host: "{{ bind_ip }}"
+    port: 8443
+    timeout: 15

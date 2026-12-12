@@ -1,0 +1,27 @@
+# Managed by kubespray-automation api_proxy
+global
+    user haproxy
+    group haproxy
+    log /dev/log local0
+
+defaults
+    log global
+    mode tcp
+    option tcplog
+    timeout connect 5s
+    timeout client 1h
+    timeout server 1h
+    timeout check 3s
+
+frontend kubernetes_admin
+    bind {{ bind_ip }}:8443
+    acl approved src {{ admin_sources | join(' ') }}
+    tcp-request connection reject unless approved
+    default_backend private_apis
+
+backend private_apis
+    balance roundrobin
+    option tcp-check
+{% for address in api_backends %}
+    server cp{{ loop.index }} {{ address }}:6443 check inter 3s fall 3 rise 2
+{% endfor %}
